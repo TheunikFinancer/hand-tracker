@@ -1,0 +1,317 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Hand Gesture Tracker</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: #080d19;
+    color: white;
+    font-family: Arial, sans-serif;
+    text-align: center;
+}
+
+header { padding: 25px 10px; }
+
+h1 { color: #00e5ff; }
+
+.container {
+    width: 95%;
+    max-width: 850px;
+    margin: auto;
+}
+
+.camera {
+    position: relative;
+    width: 100%;
+    background: #111827;
+    border: 2px solid #00e5ff;
+    border-radius: 15px;
+    overflow: hidden;
+}
+
+video {
+    width: 100%;
+    display: block;
+    transform: scaleX(-1);
+}
+
+canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform: scaleX(-1);
+}
+
+button {
+    margin: 15px 5px;
+    padding: 13px 25px;
+    border: none;
+    border-radius: 10px;
+    background: #00c8ff;
+    color: #00111a;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button:hover { background: #00ffcc; }
+
+.result {
+    margin: 20px auto;
+    padding: 20px;
+    background: #172337;
+    border-radius: 15px;
+}
+
+#gesture {
+    font-size: 32px;
+    color: #00ffcc;
+    font-weight: bold;
+}
+
+#status { color: #aabbd0; }
+
+</style>
+</head>
+
+<body>
+
+<header>
+    <h1>✋ AI HAND TRACKER</h1>
+    <p>Real-Time Hand Gesture Recognition</p>
+</header>
+
+<div class="container">
+
+    <div class="camera">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <button id="startBtn">START CAMERA</button>
+    <button id="stopBtn">STOP CAMERA</button>
+
+    <div class="result">
+        <h3>DETECTED GESTURE</h3>
+        <div id="gesture">Waiting...</div>
+        <p id="status">Camera is not running</p>
+        <p id="handCount">Hands detected: 0</p>
+    </div>
+
+</div>
+
+<script type="module">
+
+import {
+  HandLandmarker,
+  FilesetResolver
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const gestureText = document.getElementById("gesture");
+const statusText = document.getElementById("status");
+const handCount = document.getElementById("handCount");
+
+let handLandmarker;
+let cameraStream;
+let running = false;
+let lastVideoTime = -1;
+
+async function initializeAI() {
+    statusText.innerText = "Loading AI model...";
+
+    const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+    );
+
+    handLandmarker = await HandLandmarker.createFromOptions(
+        vision,
+        {
+            baseOptions: {
+                modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                delegate: "GPU"
+            },
+            runningMode: "VIDEO",
+            numHands: 2
+        }
+    );
+
+    statusText.innerText = "AI model ready!";
+}
+
+async function startCamera() {
+    try {
+        if (!handLandmarker) {
+            await initializeAI();
+        }
+
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+                facingMode: "user",
+                width: 640,
+                height: 480
+            },
+            audio: false
+        });
+
+        video.srcObject = cameraStream;
+        await video.play();
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        running = true;
+        statusText.innerText = "Camera is running!";
+        detectHands();
+
+    } catch (error) {
+        statusText.innerText = "Error: " + error.message;
+    }
+}
+
+function isFingerUp(points, tip, pip) {
+    return points[tip].y < points[pip].y;
+}
+
+function detectGesture(points) {
+
+    const index = isFingerUp(points, 8, 6);
+    const middle = isFingerUp(points, 12, 10);
+    const ring = isFingerUp(points, 16, 14);
+    const pinky = isFingerUp(points, 20, 18);
+
+    // Thumb direction (works best with palm facing camera)
+    const thumb = Math.abs(points[4].x - points[2].x) > 0.045;
+
+    if (index && middle && ring && pinky)
+        return "✋ OPEN PALM";
+
+    if (!index && !middle && !ring && !pinky)
+        return "✊ FIST";
+
+    if (index && middle && !ring && !pinky)
+        return "✌️ PEACE";
+
+    if (thumb && !index && !middle && !ring && !pinky)
+        return "👍 THUMBS UP";
+
+    if (index && !middle && !ring && !pinky)
+        return "☝️ POINTING";
+
+    return "HAND DETECTED";
+}
+
+const connections = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],
+    [0,17]
+];
+
+function drawHand(points) {
+
+    ctx.strokeStyle = "#00ffcc";
+    ctx.lineWidth = 3;
+
+    for (const [a,b] of connections) {
+        ctx.beginPath();
+        ctx.moveTo(points[a].x * canvas.width,
+                   points[a].y * canvas.height);
+        ctx.lineTo(points[b].x * canvas.width,
+                   points[b].y * canvas.height);
+        ctx.stroke();
+    }
+
+    for (const point of points) {
+        ctx.beginPath();
+        ctx.arc(
+            point.x * canvas.width,
+            point.y * canvas.height,
+            5, 0, Math.PI * 2
+        );
+        ctx.fillStyle = "#00e5ff";
+        ctx.fill();
+    }
+}
+
+function detectHands() {
+
+    if (!running) return;
+
+    if (video.readyState >= 2 &&
+        video.currentTime !== lastVideoTime) {
+
+        lastVideoTime = video.currentTime;
+
+        const results = handLandmarker.detectForVideo(
+            video,
+            performance.now()
+        );
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const hands = results.landmarks || [];
+
+        handCount.innerText = "Hands detected: " + hands.length;
+
+        if (hands.length > 0) {
+
+            const gestures = [];
+
+            for (const points of hands) {
+                drawHand(points);
+                gestures.push(detectGesture(points));
+            }
+
+            gestureText.innerText = gestures.join(" | ");
+            statusText.innerText = "Tracking hands successfully!";
+
+        } else {
+            gestureText.innerText = "No hand detected";
+        }
+    }
+
+    requestAnimationFrame(detectHands);
+}
+
+function stopCamera() {
+
+    running = false;
+
+    if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+    }
+
+    video.srcObject = null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    gestureText.innerText = "Waiting...";
+    handCount.innerText = "Hands detected: 0";
+    statusText.innerText = "Camera stopped";
+}
+
+document.getElementById("startBtn")
+    .addEventListener("click", startCamera);
+
+document.getElementById("stopBtn")
+    .addEventListener("click", stopCamera);
+
+</script>
+
+</body>
+</html>
